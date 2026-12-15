@@ -29,9 +29,9 @@ async fn fake_logind(path: PathBuf) -> (Vec<u8>, Vec<u8>) {
     drop(listener);
     let (mut rd, mut wr) = conn.into_split();
 
-    // logind takes the 36 bytes it has always read, plus the client code that
-    // goes out after them.
-    let mut header = vec![0; 40];
+    // logind takes the 36 bytes it has always read, plus the client code and
+    // the program name that go out after them.
+    let mut header = vec![0; 56];
     rd.read_exact(&mut header).await.expect("short header");
     wr.write_all(b"screen output\r\n")
         .await
@@ -234,9 +234,9 @@ async fn forwards_a_session() {
     let (header, echoed) = logind.await.expect("logind did not finish");
 
     // The connfwd header: cb, encoding, ip_len, ip, rport, lport, flags,
-    // client_code.
-    assert_eq!(header.len(), 40);
-    assert_eq!(&header[0..4], &40u32.to_le_bytes());
+    // client_code, ua_name.
+    assert_eq!(header.len(), 56);
+    assert_eq!(&header[0..4], &56u32.to_le_bytes());
     assert_eq!(&header[4..8], &logind::ConnData::CONV_NORMAL.to_le_bytes());
     assert_eq!(&header[8..12], &4u32.to_le_bytes());
     assert_eq!(&header[12..16], &[203, 0, 113, 7]);
@@ -251,6 +251,7 @@ async fn forwards_a_session() {
         &header[36..40],
         &logind::ClientCode::websocket(AGENT_FIREFOX).0.to_le_bytes()
     );
+    assert_eq!(&header[40..56], b"Mozilla\0\0\0\0\0\0\0\0\0");
 
     // No window size is announced to logind at all.
     assert!(!has_naws(&echoed), "unexpected NAWS in {echoed:?}");
@@ -836,6 +837,7 @@ async fn ignores_query_strings() {
     );
     // A client that sends no `User-Agent` is no client code.
     assert_eq!(&header[36..40], &0u32.to_le_bytes());
+    assert_eq!(&header[40..56], &[0; 16]);
     assert!(!has_naws(&echoed), "unexpected NAWS in {echoed:?}");
 
     std::fs::remove_dir_all(&dir).expect("cannot remove the temp dir");

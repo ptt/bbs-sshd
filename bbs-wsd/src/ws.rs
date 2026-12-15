@@ -210,6 +210,9 @@ where
         lport: handshake.lport,
         flags: handshake.flags,
         client_code: handshake.client_code,
+        ua_name: logind::ClientCode::agent_program(&handshake.agent)
+            .unwrap_or_default()
+            .to_vec(),
     };
 
     // The session runs on halves that borrow the socket the client came in on,

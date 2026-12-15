@@ -25,7 +25,7 @@ impl ClientCode {
     /// software version, up to the first "_", "-" or space, at most 32 bytes),
     /// e.g. "PuTTY" of "SSH-2.0-PuTTY_Release_0.70", "BePTT" of
     /// "SSH-2.0-BePTT_Android_7.2.9.1070209002". None if there is none.
-    fn program_name(sshid: &[u8]) -> Option<&[u8]> {
+    pub fn program_name(sshid: &[u8]) -> Option<&[u8]> {
         let rest = sshid.strip_prefix(b"SSH-")?;
         let rest = &rest[rest.iter().position(|&c| c == b'-')? + 1..];
         let end = rest
@@ -42,7 +42,7 @@ impl ClientCode {
     /// e.g. "Mozilla" of "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", at most
     /// 32 bytes. A value that is only a name is taken whole. None if there is
     /// no name.
-    fn agent_program(user_agent: &str) -> Option<&[u8]> {
+    pub fn agent_program(user_agent: &str) -> Option<&[u8]> {
         let ua = user_agent.trim_start();
         let end = ua
             .find(|c: char| c == '/' || c.is_whitespace() || c == '(')
@@ -59,6 +59,9 @@ pub struct ConnData {
     pub lport: u16,
     pub flags: u32,
     pub client_code: ClientCode,
+    /// The program name `client_code` is taken from; logind keeps it even
+    /// when telnet negotiation replaces the code. Cut to `UA_NAME_LEN - 1`.
+    pub ua_name: Vec<u8>,
 }
 
 impl ConnData {
@@ -73,9 +76,12 @@ impl ConnData {
     /// the login came in over SSH.
     pub const CONN_FLAG_SSH: u32 = 1 << 2;
 
+    /// LOGIN_UA_NAME_LEN in pttbbs include/daemons.h, with the NUL.
+    pub const UA_NAME_LEN: usize = 16;
+
     pub fn serialize(&self) -> Option<Vec<u8>> {
         use bytes::BufMut;
-        let mut conn_data = BytesMut::with_capacity(40);
+        let mut conn_data = BytesMut::with_capacity(56);
         // u32: cb
         // u32: encoding
         // u32: ip_len
@@ -84,6 +90,7 @@ impl ConnData {
         // u16: lport
         // u32: flags
         // u32: client_code (logind before it takes only the 36 bytes above)
+        // [u8; 16]: ua_name, NUL padded (logind before it takes 36 or 40)
 
         let cb = conn_data.capacity() as u32;
         conn_data.put_u32_le(cb);
@@ -105,7 +112,11 @@ impl ConnData {
         conn_data.put_u16_le(self.lport);
         conn_data.put_u32_le(self.flags);
         conn_data.put_u32_le(self.client_code.0);
-        assert_eq!(40, conn_data.len());
+        let mut name = [0u8; Self::UA_NAME_LEN];
+        let n = self.ua_name.len().min(Self::UA_NAME_LEN - 1);
+        name[..n].copy_from_slice(&self.ua_name[..n]);
+        conn_data.put_slice(&name);
+        assert_eq!(56, conn_data.len());
         Some(conn_data.to_vec())
     }
 }
@@ -190,6 +201,7 @@ mod tests {
             lport: 2023,
             flags: ConnData::CONN_FLAG_SECURE | ConnData::CONN_FLAG_SSH,
             client_code: ClientCode(0x1122_3344),
+            ua_name: b"SwiftNIOSSH_and_more".to_vec(),
         };
         let conn = connect(&path, &conn_data).await.expect("cannot connect");
         let (mut read_half, mut write_half) = conn.into_split();
@@ -198,12 +210,12 @@ mod tests {
         // header naming the client, then the byte stream both halves carry.
         let (logind, _peer) = listener.accept().await.expect("no connection");
         let (mut logind_reader, mut logind_writer) = logind.into_split();
-        let mut header = [0u8; 40];
+        let mut header = [0u8; 56];
         logind_reader
             .read_exact(&mut header)
             .await
             .expect("no header");
-        assert_eq!(&header[..4], &40u32.to_le_bytes());
+        assert_eq!(&header[..4], &56u32.to_le_bytes());
         assert_eq!(&header[4..8], &ConnData::CONV_UTF8.to_le_bytes());
         assert_eq!(&header[8..12], &4u32.to_le_bytes());
         assert_eq!(&header[12..16], &[127, 0, 0, 1]);
@@ -215,6 +227,8 @@ mod tests {
             &(ConnData::CONN_FLAG_SECURE | ConnData::CONN_FLAG_SSH).to_le_bytes()
         );
         assert_eq!(&header[36..40], &0x1122_3344u32.to_le_bytes());
+        // Cut to 15 bytes and a NUL.
+        assert_eq!(&header[40..56], b"SwiftNIOSSH_and\0");
 
         write_half
             .write_all(b"to logind")

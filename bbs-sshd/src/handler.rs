@@ -140,6 +140,9 @@ impl Handler {
             lport: self.lport,
             flags: logind::ConnData::CONN_FLAG_SECURE | logind::ConnData::CONN_FLAG_SSH,
             client_code,
+            ua_name: logind::ClientCode::program_name(session.remote_sshid())
+                .unwrap_or_default()
+                .to_vec(),
         };
 
         let conn = logind::connect(&self.logind_path, &conn_data).await?;
